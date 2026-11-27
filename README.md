@@ -1,0 +1,70 @@
+# Planilla Renta Fija Argentina (Google Sheets + Apps Script)
+
+Un solo archivo, [`RentaFijaArgentina.gs`](RentaFijaArgentina.gs), que convierte cualquier Google Sheets en un tablero de bonos, ONs y letras argentinas con **datos en vivo**: precio, TIR, TEM, TNA, paridad, duration, rating, próximo pago y flujo de cobros.
+
+- Gratis y sin claves. Los datos salen del mismo motor público que usa la app [Renta Fija Argentina](https://renta-fija-argentina.pages.dev) (precios data912/BYMA, condiciones de emisión, índices BCRA, calificaciones).
+- Conexión opcional con tu cuenta de IOL, **solo lectura**. Tu usuario y contraseña se guardan solo en las propiedades de tu usuario de Google, nunca en celdas, ni en el código, ni en logs.
+- "sin dato" significa que el valor no se puede verificar. La planilla no inventa valores.
+
+Video tutorial: [`tutorial-planilla-renta-fija.mp4`](tutorial-planilla-renta-fija.mp4)
+
+## Instalación en una planilla nueva
+
+### 1. Abrí Extensiones > Apps Script
+
+En tu Google Sheets, menú **Extensiones** y después **Apps Script**.
+
+![Extensiones > Apps Script](img/01-extensiones-apps-script.png)
+
+### 2. Pegá el script y guardá
+
+Se abre el editor. Borrá el contenido de `Código.gs`, pegá todo el contenido de [`RentaFijaArgentina.gs`](RentaFijaArgentina.gs) y guardá (Ctrl+S o Cmd+S).
+
+![Editor de Apps Script con el script pegado](img/02-editor-pegar-script.png)
+
+### 3. Recargá la planilla y autorizá
+
+Volvé a la planilla y recargala. Aparece el menú **Datos en vivo**. Elegí **1. Probar conexión**. La primera vez Google pide autorización: revisá los permisos y aceptá. Después de eso las fórmulas funcionan.
+
+![Menú Datos en vivo](img/03-menu-datos-en-vivo.png)
+
+Desde ese mismo menú podés crear las pestañas **Mi consulta** y **Ayuda**, actualizar a mano o activar la actualización automática (cada 10 minutos, lunes a viernes, 10 a 18 h de Argentina).
+
+## Qué vas a ver
+
+**Mi cartera**: tus posiciones valuadas con precio, TIR, paridad y duration.
+
+![Mi cartera](img/04-mi-cartera.png)
+
+**Mi consulta**: escribís un ticker (por ejemplo `AL30`) y se completan solas las columnas.
+
+![Mi consulta](img/05-mi-consulta.png)
+
+**Comparador**: todo el universo, con filtros por columna y la hora de la última actualización.
+
+![Comparador](img/06-comparador.png)
+
+**Ayuda**: todas las funciones con un ejemplo.
+
+![Ayuda](img/07-ayuda.png)
+
+## Fórmulas
+
+```
+=PRECIO("AL30")  =TIR("AL30")  =TEM("AL30")  =TNA("AL30")  =CY("AL30")  =PARIDAD("AL30")
+=DURACION("AL30")  =DURMAC("AL30")  =RATING("AL30")  =VENCIMIENTO("AL30")  =PROXIMOPAGO("AL30")
+=BONO("AL30";"tir")  =BONO_FILA(A2)  =BONO_FILA(A2;"precio,tir,rating")
+=FLUJO("AL30")  =TIR_DESDE_PRECIO("AL30";84000)  =PRECIO_PARA_TIR("AL30";0,18)
+=VALOR_CARTERA(A2:A10;B2:B10)  =LISTA("grupo:ONs")  =RFA_API("AL30")  =RFA_META()
+=IOL_COTIZACION("AL30")  =IOL_CARTERA()  =IOL_SALDO()   (requieren conectar IOL)
+```
+
+Las tasas se devuelven como fracción: ponele formato de celda "Porcentaje". Si tu Sheets usa coma decimal y separador `;` en las fórmulas, usá los ejemplos tal cual. Si usa punto decimal, cambiá `;` por `,`.
+
+## Conectar IOL (opcional)
+
+Menú **Datos en vivo > Conectar IOL**. El acceso es de solo lectura y el script llama directo a la API de IOL. La API de IOL no separa los FCI de la renta fija, así que los FCI aparecen en un bloque aparte.
+
+## Aviso
+
+Contenido educativo. No constituye recomendación de inversión. Cintia Boos, Agente Productora, CNV Mat. N° 2192.
