@@ -13,6 +13,13 @@
  *    se guardan SOLO en PropertiesService de usuario (nunca en celdas, código ni logs),
  *    y el script llama DIRECTO a IOL (nada pasa por otros servidores). SOLO LECTURA.
  *
+ * Cotizaciones: NO hay ningún precio escrito en el código. Todo se pide en vivo al servicio de la app
+ * (data912/BYMA; caché de 5 minutos) y funciona SIN usuario ni contraseña. Conectar IOL es opcional y
+ * sirve solo para ver TU cuenta (cartera, saldo, cotización IOL). Lo único fijo son las dos celdas de
+ * capital de ejemplo (1.000.000 $ y 1.000 u$s) que podés editar.
+ *
+ * Cotizaciones, TIR y paridad vienen en vivo del panel BYMA vía data912 sin conectar IOL; conectar IOL es opcional.
+ *
  * Contenido educativo. No constituye recomendación de inversión.
  *
  * Instalación:
@@ -24,7 +31,7 @@
  *   =PRECIO("AL30") =TIR("AL30") =TEM("AL30") =TNA("AL30") =CY("AL30") =PARIDAD("AL30")
  *   =DURACION("AL30") =DURMAC("AL30") =RATING("AL30") =VENCIMIENTO("AL30") =PROXIMOPAGO("AL30")
  *   =BONO("AL30";"tir")   =BONO_FILA(A2)   =BONO_FILA(A2;"precio,tir,rating")
- *   =FLUJO("AL30")   =TIR_DESDE_PRECIO("AL30";84000)   =PRECIO_PARA_TIR("AL30";0,18)
+ *   =FLUJO("AL30")   =FLUJOS_CONSULTA('Mi consulta'!A2:A60;1000000;1000)   =COBROS_MENSUALES('Mi consulta'!A2:A60;1000000;1000)   =TIR_DESDE_PRECIO("AL30";84000)   =PRECIO_PARA_TIR("AL30";0,18)
  *   =VALOR_CARTERA(A2:A10;B2:B10)   =LISTA("grupo:ONs")   =RFA_API("AL30")   =RFA_META()
  *   =IOL_COTIZACION("AL30")   =IOL_CARTERA()   =IOL_SALDO()   (requieren conectar IOL)
  */
@@ -56,7 +63,46 @@ const RFA_CAMPOS = {
   operaciones: b => b.opsRueda,
   indice: b => b.indice, tipotasa: b => b.tipoTasa,
   fuenteprecio: b => b.fuentePrecio,
+  // ficha del título (datos de la ficha técnica oficial que publica el servicio)
+  valortecnico: b => b.vt, devengado: b => b.devengado, monedaflujo: b => b.monedaFlujo,
+  // derivados del cronograma oficial de pagos (no se inventa nada: sin flujo = "sin dato")
+  npagos: b => rfaFl_(b) ? b.flujos.length : null,
+  primerpago: b => rfaFl_(b) ? b.flujos[0].fecha : null,
+  ultimopago: b => rfaFl_(b) ? b.flujos[b.flujos.length - 1].fecha : null,
+  frecuencia: b => rfaFrecuencia_(b),
+  cuponperiodo: b => rfaFl_(b) && b.flujos[0].residualAntes ? b.flujos[0].renta / b.flujos[0].residualAntes : null,
+  amortizacion: b => rfaAmort_(b),
+  // ficha oficial ampliada (el servicio devuelve "s/d" cuando no la tiene)
+  emision: b => rfaSd_(b.emision), cuponnominal: b => b.cuponNominalAnual == null ? null : b.cuponNominalAnual,
+  base: b => rfaSd_(b.base), jurisdiccion: b => rfaSd_(b.jurisdiccion), ley: b => rfaSd_(b.leyAplicable),
+  denominacionminima: b => rfaSd_(b.denominacionMinima), agentepago: b => rfaSd_(b.agentePago),
+  monedacotizacion: b => rfaMonedaCotiza_(b),
+  fuentemoneda: b => rfaSd_(b.monedaCotizacionFuente),
+  fuentefila: b => 'App Renta Fija Argentina · ' + (b.fuentePrecio || 'sin dato') + ' · generado ' + (b._gen ? Utilities.formatDate(new Date(b._gen), 'America/Argentina/Buenos_Aires', 'dd/MM/yyyy HH:mm') : 'sin dato') + ' ART',
 };
+
+function rfaSd_(v) { return v == null || v === '' || v === 's/d' ? null : v; }
+
+function rfaFl_(b) { return b && !b.sinFicha && b.flujos && b.flujos.length > 0; }
+
+function rfaFrecuencia_(b) {
+  if (b.frecuenciaMeses) return ({ 1: 'Mensual', 3: 'Trimestral', 6: 'Semestral', 12: 'Anual' })[b.frecuenciaMeses] || ('Cada ' + b.frecuenciaMeses + ' meses');
+  if (!rfaFl_(b)) return null;
+  if (b.flujos.length < 2) return 'Pago único';
+  const f = b.flujos, gaps = [];
+  for (let i = 1; i < f.length; i++) gaps.push((new Date(f[i].fecha) - new Date(f[i - 1].fecha)) / 86400000);
+  gaps.sort((x, y) => x - y);
+  const m = Math.round(gaps[Math.floor(gaps.length / 2)] / 30.4375);
+  return ({ 1: 'Mensual', 3: 'Trimestral', 6: 'Semestral', 12: 'Anual' })[m] || ('Cada ' + m + ' meses');
+}
+
+function rfaAmort_(b) {
+  if (!rfaFl_(b)) return null;
+  const n = b.flujos.filter(x => x.amort > 1e-9).length;
+  if (n === 0) return 'sin dato';
+  if (n === 1 && b.flujos[b.flujos.length - 1].amort > 1e-9) return 'Al vencimiento';
+  return 'En ' + n + ' cuotas';
+}
 
 const RFA_ORDEN = [
   ['emisor', 'Emisor'], ['grupo', 'Grupo'], ['cotiza', 'Cotiza'],
@@ -67,10 +113,18 @@ const RFA_ORDEN = [
   ['proximopago', 'Próximo pago'], ['montopago', 'Monto próximo pago (VN 1)'],
   ['rating', 'Rating'], ['ratingfecha', 'Rating fecha'], ['ratingfuente', 'Rating fuente'],
   ['operaciones', 'Operaciones rueda'], ['fuenteprecio', 'Fuente precio'],
+  ['tipo', 'Tipo'], ['paga', 'Moneda de pago'], ['tipotasa', 'Tipo de tasa'], ['indice', 'Índice'],
+  ['valortecnico', 'Valor técnico (VN 1)'], ['devengado', 'Interés corrido (VN 1)'],
+  ['monedaflujo', 'Moneda del flujo'], ['monedacotizacion', 'Moneda de cotización'],
+  ['emision', 'Fecha de emisión'], ['cuponnominal', 'Cupón nominal anual'], ['base', 'Base de cálculo'],
+  ['jurisdiccion', 'Jurisdicción'], ['ley', 'Ley aplicable'], ['denominacionminima', 'Denominación mínima'],
+  ['agentepago', 'Agente de pago'], ['fuentemoneda', 'Fuente moneda cotización'], ['fuentefila', 'Fuente y hora de los datos'], ['frecuencia', 'Frecuencia de pago'],
+  ['cuponperiodo', 'Cupón del próx. período (s/ residual)'], ['amortizacion', 'Amortización'],
+  ['npagos', 'Pagos restantes'], ['primerpago', 'Primer pago'], ['ultimopago', 'Último pago'],
 ];
 
 // Columnas de la pestaña "Mi consulta" (las pedidas por la usuaria):
-const RFA_COLS_CONSULTA = 'precio,cotiza,tir,tem,tna,paridad,duracion,cy,vencimiento,proximopago,rating,operaciones';
+const RFA_COLS_CONSULTA = 'precio,cotiza,tir,tem,tna,paridad,duracion,cy,vencimiento,proximopago,montopago,rating,operaciones,emisor,grupo,tipo,paga,tipotasa,indice,valortecnico,devengado,frecuencia,cuponnominal,cuponperiodo,amortizacion,npagos,primerpago,ultimopago,emision,base,jurisdiccion,ley,denominacionminima,agentepago,monedacotizacion,fuentefila';
 
 // ================== núcleo de datos ==================
 
@@ -90,6 +144,7 @@ function rfaBono_(ticker) {
   const d = rfaFetch_(RFA_URL + '?ticker=' + encodeURIComponent(tk));
   const b = d.bonos && d.bonos[tk];
   if (!b) throw new Error('Ticker sin dato: ' + tk + ' (no figura en el universo de la app)');
+  if (d.meta) b._gen = d.meta.generado;
   cache.put('rfa1_' + tk, JSON.stringify(b), RFA_CACHE_SEG);
   return b;
 }
@@ -168,6 +223,96 @@ function FLUJO(ticker) {
   const filas = [['Fecha', 'Pago total (VN 1)', 'Renta', 'Amortización', 'Residual antes', 'Estimado']];
   for (const x of b.flujos)
     filas.push([x.fecha, x.monto, x.renta, x.amort, x.residualAntes, x.estimado ? 'sí (tasa estimada)' : 'no']);
+  return filas;
+}
+
+
+/** Moneda en la que COTIZA el título, tal como la informa el servicio (campo "monedaCotizacion" del servicio). Sin mapeo por ticker.
+ *  Devuelve "$", "u$s" o null (el servicio no la informa: se muestra "sin dato", no se adivina). */
+function rfaMonedaCotiza_(b) {
+  if (b.monedaCotizacion === 'ARS') return '$';
+  if (b.monedaCotizacion === 'USD') return 'u$s';
+  return null;
+}
+
+/** Moneda en la que se COBRA el flujo (campo "monedaFlujo" del servicio, o "paga" si falta). */
+function rfaMonedaCobro_(b) {
+  if (b.monedaFlujo === 'USD') return 'u$s';
+  if (b.monedaFlujo === 'ARS') return '$';
+  return b.paga === '$' || b.paga === 'u$s' ? b.paga : null;
+}
+
+/** VN que alcanza con un capital (en la moneda de cotización del título): capital / (precio por VN 100 / 100). */
+function rfaVnConCapital_(b, capARS, capUSD) {
+  const mc = rfaMonedaCotiza_(b);
+  const cap = mc === '$' ? capARS : mc === 'u$s' ? capUSD : null;
+  if (!cap || !(cap > 0) || !(b.precioVN100 > 0)) return null;
+  return cap / b.precioVN100 * 100;
+}
+
+function rfaLista_(tickers) {
+  const celdas = Array.isArray(tickers) ? [].concat.apply([], tickers) : [tickers];
+  const vistos = {}, out = [];
+  for (const x of celdas) {
+    const tk = String(x === null || x === undefined ? '' : x).trim().toUpperCase();
+    if (tk && !vistos[tk]) { vistos[tk] = true; out.push(tk); }
+  }
+  return out;
+}
+
+/** =FLUJOS_CONSULTA('Mi consulta'!A2:A60; capital_$; capital_u$s) — cobros de TODOS los tickers, apilados.
+ *  Columnas: Ticker, Fecha, Pago total (VN 1), Renta, Amortización, Residual antes, Estimado,
+ *  Moneda de cobro, Moneda de cotización, VN con tu capital, Cobro estimado.
+ *  El capital se toma en la moneda en que cotiza cada título (campo del servicio). "sin dato" = no verificable. */
+function FLUJOS_CONSULTA(tickers, capARS, capUSD) {
+  const out = [];
+  for (const tk of rfaLista_(tickers)) {
+    let b = null;
+    try { b = rfaBono_(tk); } catch (e) { b = null; }
+    if (!b || b.sinFicha || !b.flujos || !b.flujos.length) { out.push([tk, 'sin dato', '', '', '', '', '', '', '', '', '']); continue; }
+    const mc = rfaMonedaCotiza_(b), mf = rfaMonedaCobro_(b);
+    const vn = rfaVnConCapital_(b, Number(capARS), Number(capUSD));
+    for (const x of b.flujos)
+      out.push([tk, x.fecha, x.monto, x.renta, x.amort, x.residualAntes, x.estimado ? 'sí (tasa estimada)' : 'no',
+        mf || 'sin dato', mc || 'sin dato', vn === null ? 'sin dato' : vn, vn === null ? 'sin dato' : vn * x.monto]);
+  }
+  return out.length ? out : [['', '', '', '', '', '', '', '', '', '', '']];
+}
+
+/** =COBROS_MENSUALES('Mi consulta'!A2:A60; capital_$; capital_u$s) — mes a mes cuánto cobrás con ese capital.
+ *  Una columna por ticker más "Total en $" y "Total en u$s" (no se suman monedas distintas).
+ *  Si un ticker no se puede valuar (sin ficha, sin precio o sin moneda de cotización): columna con "sin dato". */
+function COBROS_MENSUALES(tickers, capARS, capUSD) {
+  const lista = rfaLista_(tickers), meses = {}, cols = [];
+  for (const tk of lista) {
+    let b = null;
+    try { b = rfaBono_(tk); } catch (e) { b = null; }
+    const vn = b && !b.sinFicha && b.flujos && b.flujos.length ? rfaVnConCapital_(b, Number(capARS), Number(capUSD)) : null;
+    const mf = b ? rfaMonedaCobro_(b) : null;
+    const col = { tk: tk, ok: vn !== null && !!mf, mf: mf, v: {} };
+    if (col.ok) for (const x of b.flujos) {
+      const m = String(x.fecha).slice(0, 7);
+      meses[m] = true;
+      col.v[m] = (col.v[m] || 0) + vn * x.monto;
+    }
+    cols.push(col);
+  }
+  const ms = Object.keys(meses).sort();
+  if (!cols.length) return [['']];
+  const enc = ['Mes'].concat(cols.map(c => c.tk), ['Total en $', 'Total en u$s']);
+  const filas = [enc];
+  for (const m of ms) {
+    let tp = 0, td = 0;
+    const fila = [m];
+    for (const c of cols) {
+      if (!c.ok) { fila.push('sin dato'); continue; }
+      const v = c.v[m] || 0;
+      fila.push(v || '');
+      if (c.mf === '$') tp += v; else td += v;
+    }
+    filas.push(fila.concat([tp || '', td || '']));
+  }
+  if (!ms.length) filas.push(['sin dato'].concat(cols.map(() => 'sin dato'), ['', '']));
   return filas;
 }
 
@@ -337,6 +482,21 @@ function RFA_REFRESH() {
     h.getRange(filaEnc + 1, ultimaCol + 3).setValue('Actualizado: ' + ahora + ' (datos en vivo)');
     hojas++;
   }
+  // Mi consulta y Flujo de consulta son fórmulas: se vuelven a evaluar con la caché limpia
+  const stamp = (nombre, celda, formulaCelda, rangoFormulas) => {
+    const h = ss.getSheetByName(nombre);
+    if (!h) return;
+    const r = h.getRange(rangoFormulas);
+    const fs = r.getFormulas();
+    r.clearContent();
+    SpreadsheetApp.flush();
+    r.setFormulas(fs);
+    h.getRange(celda).setValue('Actualizado: ' + ahora + ' (datos en vivo)');
+    hojas++;
+  };
+  stamp('Mi consulta', 'A63', null, 'B2:B60');
+  stamp('Flujo de consulta', 'N6', null, 'A2:A2');
+  stamp('Cobros por mes', 'A3', null, 'A4:A4');
   SpreadsheetApp.getActiveSpreadsheet().toast(
     hojas + ' hoja(s) actualizadas, ' + celdas + ' celdas. Liquidación T+1: ' + d.meta.fechaLiquidacion,
     'Datos en vivo');
@@ -378,19 +538,60 @@ function RFA_CREAR_MI_CONSULTA() {
   const cols = rfaCamposElegidos_(RFA_COLS_CONSULTA);
   h.getRange(1, 1).setValue('Ticker');
   h.getRange(1, 2, 1, cols.length).setValues([cols.map(c => c[1])]);
-  const formula = '=IF($A2="","",BONO_FILA($A2,"' + RFA_COLS_CONSULTA + '"))';
+  const formula = '=IF($A2="","",IFERROR(BONO_FILA($A2,"' + RFA_COLS_CONSULTA + '"),"sin dato"))';
   for (let i = 2; i <= 60; i++) h.getRange(i, 2).setFormula(formula.replace(/\$A2/g, '$A' + i));
   h.getRange(1, 1, 1, cols.length + 1).setFontWeight('bold').setBackground('#123b33').setFontColor('#ffffff');
   h.setFrozenRows(1);
   // formato porcentaje a TIR/TEM/TNA/CY/Paridad
   cols.forEach((c, i) => {
-    if (['tir', 'tem', 'tna', 'cy', 'paridad'].indexOf(c[0]) >= 0)
+    if (['tir', 'tem', 'tna', 'cy', 'paridad', 'cuponperiodo', 'cuponnominal'].indexOf(c[0]) >= 0)
       h.getRange(2, i + 2, 59, 1).setNumberFormat('0.00%');
   });
   h.getRange(1, 1, 60, 1).setBackground('#f3faf7');
-  h.getRange(64, 1).setValue('Escribí un ticker en la columna A (ej.: AL30) y las columnas se completan solas con datos en vivo. Fuentes y fechas: menú Datos en vivo > Probar conexión, o =RFA_META(). Contenido educativo. No constituye recomendación de inversión.');
+  h.getRange(64, 1).setValue('Escribí un ticker en la columna A (ej.: AL30) y las columnas se completan solas con datos en vivo (precio, TIR, ficha del título y frecuencia, cupón y amortización). Los cobros de cada ticker (fechas, renta, amortización, total) salen en la pestaña "Flujo de consulta". Fuentes y fechas: menú Datos en vivo > Probar conexión, o =RFA_META(). Contenido educativo. No constituye recomendación de inversión.');
   h.setColumnWidth(1, 110);
   h.autoResizeColumns(2, cols.length);
+  RFA_CREAR_FLUJO_CONSULTA();
+  ss.setActiveSheet(h);
+}
+
+/** Crea/repara las pestañas "Flujo de consulta" (cobros apilados) y "Cobros por mes" (mes a mes),
+ *  con las celdas de capital: una en pesos y otra en dólares. Cada ticker usa la de su moneda de cotización. */
+function RFA_CREAR_FLUJO_CONSULTA() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss.getSheetByName('Mi consulta')) RFA_CREAR_MI_CONSULTA();
+  const capNota = 'Capital a invertir: editá las dos celdas amarillas. Cada título usa el capital de la moneda en que cotiza (campo del servicio, sin mapeo por ticker). VN = capital / (precio por VN 100 / 100). Los cobros salen en la moneda de pago de cada título. "sin dato" = no verificable (sin ficha oficial, sin precio o sin moneda de cotización): no se inventa. Contenido educativo. No constituye recomendación de inversión.';
+  const capitales = (h, col) => {
+    h.getRange(col + '1').setValue('Capital en pesos ($)'); h.getRange(col + '2').setValue('Capital en dólares (u$s)');
+    h.getRange(col + '1:' + col + '2').setFontWeight('bold');
+    return h;
+  };
+  // --- Flujo de consulta
+  let h = ss.getSheetByName('Flujo de consulta');
+  if (!h) h = ss.insertSheet('Flujo de consulta');
+  h.clearContents().clearFormats();
+  const enc = ['Ticker', 'Fecha', 'Pago total (VN 1)', 'Renta', 'Amortización', 'Residual antes', 'Estimado', 'Moneda de cobro', 'Moneda de cotización', 'VN con tu capital', 'Cobro estimado'];
+  h.getRange(1, 1, 1, enc.length).setValues([enc]).setFontWeight('bold').setBackground('#123b33').setFontColor('#ffffff');
+  capitales(h, 'N'); h.getRange('N1').setValue('Capital en pesos ($)');
+  h.getRange('O1').setValue(1000000); h.getRange('O2').setValue(1000);
+  h.getRange('N2').setValue('Capital en dólares (u$s)');
+  h.getRange('O1:O2').setBackground('#fff2a8').setNumberFormat('#,##0');
+  h.getRange(2, 1).setFormula("=FLUJOS_CONSULTA('Mi consulta'!A2:A60,$O$1,$O$2)");
+  h.getRange(2, 3, 998, 4).setNumberFormat('0.0000');
+  h.getRange(2, 10, 998, 2).setNumberFormat('#,##0.00');
+  h.setFrozenRows(1);
+  h.getRange('N4').setValue(capNota);
+  h.setColumnWidth(1, 90); h.setColumnWidth(2, 100); h.setColumnWidth(3, 130);
+  h.setColumnWidths(4, 4, 110); h.setColumnWidth(7, 150); h.setColumnWidths(8, 4, 140); h.setColumnWidth(14, 180); h.setColumnWidth(15, 110);
+  // --- Cobros por mes (usa las mismas celdas de capital de Flujo de consulta)
+  let m = ss.getSheetByName('Cobros por mes');
+  if (!m) m = ss.insertSheet('Cobros por mes');
+  m.clearContents().clearFormats();
+  m.getRange('A1').setValue('Cobros por mes').setFontWeight('bold').setFontSize(13);
+  m.getRange('A2').setValue("Capital: se edita en 'Flujo de consulta' (celdas amarillas O1 en pesos y O2 en dólares). Una columna por ticker de 'Mi consulta'; los totales van separados por moneda de cobro.");
+  m.getRange('A4').setFormula("=COBROS_MENSUALES('Mi consulta'!A2:A60,'Flujo de consulta'!$O$1,'Flujo de consulta'!$O$2)");
+  m.getRange(5, 2, 500, 40).setNumberFormat('#,##0.00');
+  m.setColumnWidth(1, 90);
   ss.setActiveSheet(h);
 }
 
@@ -417,6 +618,8 @@ function RFA_CREAR_AYUDA() {
     ['=BONO(ticker; campo)', '=BONO("AL30";"tir") → cualquier campo: ' + Object.keys(RFA_CAMPOS).join(', ')],
     ['=BONO_FILA(ticker; columnas)', '=BONO_FILA(A2;"precio,tir,rating") → fila con las columnas elegidas (vacío = todas)'],
     ['=FLUJO(ticker)', '=FLUJO("AL30") → cronograma de pagos futuros como tabla'],
+    ['=FLUJOS_CONSULTA(tickers; capital $; capital u$s)', "=FLUJOS_CONSULTA('Mi consulta'!A2:A60;1000000;1000) → cobros de todos los tickers, apilados, con VN y cobro estimado según tu capital (cada título usa el capital de su moneda de cotización). 'sin dato' si no hay ficha oficial"],
+    ['=COBROS_MENSUALES(tickers; capital $; capital u$s)', "Mes a mes cuánto cobrás con ese capital: una columna por ticker y totales separados por moneda de cobro (pestaña Cobros por mes)"],
     ['=TIR_DESDE_PRECIO(ticker; precio)', '=TIR_DESDE_PRECIO("AL30";84000) → TIR si pagaras ese precio'],
     ['=PRECIO_PARA_TIR(ticker; tir)', '=PRECIO_PARA_TIR("AL30";0,18) → precio que implica esa TIR'],
     ['=VALOR_CARTERA(tickers; cantidades)', '=VALOR_CARTERA(A2:A10;B2:B10) → valor de mercado por posición y total por moneda'],
@@ -424,6 +627,7 @@ function RFA_CREAR_AYUDA() {
     ['=RFA_API(ticker?)', 'JSON crudo del servicio para armar lo que quieras'],
     ['=RFA_META()', 'Fecha de liquidación T+1, MEP implícito y fuentes'],
     ['', ''],
+    ['Cotizaciones en vivo (sin usuario ni contraseña)', 'Ningún precio está escrito en el código ni en celdas fijas: todo se pide en vivo al servicio de la app (data912/BYMA, caché de ' + Math.round(RFA_CACHE_SEG / 60) + ' min) y funciona SIN conectar IOL. Cotizaciones, TIR y paridad vienen en vivo del panel BYMA vía data912 sin conectar IOL; conectar IOL es opcional y sirve solo para ver tu cuenta (cartera, saldo, cotización IOL). Cada fila de Mi consulta declara su fuente y hora. Las celdas de capital (Flujo de consulta O1 y O2) son ejemplos editables.'],
     ['IOL (tu cuenta, solo lectura)', 'Menú Datos en vivo > Conectar IOL. Usuario y contraseña se guardan SOLO en las propiedades de tu usuario de esta planilla. =IOL_COTIZACION("AL30"), =IOL_CARTERA() (solo renta fija), =IOL_SALDO()'],
     ['Actualización', 'Menú Datos en vivo > Actualizar ahora reescribe las columnas de datos de Mi cartera y Comparador. "Activar actualización automática" la repite cada ' + RFA_AUTO_MINUTOS + ' min en horario de mercado.'],
   ];
@@ -606,6 +810,7 @@ function onOpen() {
     .addItem('Desactivar actualización automática', 'RFA_AUTO_OFF')
     .addSeparator()
     .addItem('Crear pestaña "Mi consulta"', 'RFA_CREAR_MI_CONSULTA')
+    .addItem('Crear pestañas "Flujo de consulta" y "Cobros por mes"', 'RFA_CREAR_FLUJO_CONSULTA')
     .addItem('Crear pestaña "Ayuda"', 'RFA_CREAR_AYUDA')
     .addSeparator()
     .addItem('Conectar IOL', 'IOL_ABRIR_PANEL')

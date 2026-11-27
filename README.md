@@ -42,6 +42,14 @@ Desde ese mismo menú podés crear las pestañas **Mi consulta** y **Ayuda**, ac
 
 ![Mi consulta](img/05-mi-consulta.png)
 
+**Flujo de consulta**: los cobros (fecha, pago total, renta, amortización) de todos los tickers de "Mi consulta", apilados, con el VN que alcanza con tu capital y el cobro estimado. Hay dos celdas amarillas de capital (pesos y dólares); cada título usa la de la moneda en que cotiza, según el campo `monedaCotizacion` del servicio (sin mapeo por ticker).
+
+![Flujo de consulta](img/08-flujo-de-consulta.png)
+
+**Cobros por mes**: mes a mes cuánto cobrás con ese capital, una columna por ticker y totales separados por moneda de cobro.
+
+![Cobros por mes](img/09-cobros-por-mes.png)
+
 **Comparador**: todo el universo, con filtros por columna y la hora de la última actualización.
 
 ![Comparador](img/06-comparador.png)
@@ -50,13 +58,17 @@ Desde ese mismo menú podés crear las pestañas **Mi consulta** y **Ayuda**, ac
 
 ![Ayuda](img/07-ayuda.png)
 
+## Datos en vivo, sin usuario ni contraseña
+
+Cotizaciones, TIR y paridad vienen en vivo del panel BYMA vía data912 (a través del servicio de la app, con caché de unos minutos), sin conectar IOL. Conectar IOL es opcional. No hay ningún precio escrito en el código: lo único fijo son las dos celdas de capital de ejemplo (1.000.000 $ y 1.000 u$s), que podés editar. "Mi consulta" suma una columna "Fuente y hora de los datos" por ticker. Cuando un dato no existe, la celda dice "sin dato".
+
 ## Fórmulas
 
 ```
 =PRECIO("AL30")  =TIR("AL30")  =TEM("AL30")  =TNA("AL30")  =CY("AL30")  =PARIDAD("AL30")
 =DURACION("AL30")  =DURMAC("AL30")  =RATING("AL30")  =VENCIMIENTO("AL30")  =PROXIMOPAGO("AL30")
 =BONO("AL30";"tir")  =BONO_FILA(A2)  =BONO_FILA(A2;"precio,tir,rating")
-=FLUJO("AL30")  =TIR_DESDE_PRECIO("AL30";84000)  =PRECIO_PARA_TIR("AL30";0,18)
+=FLUJO("AL30")  =FLUJOS_CONSULTA('Mi consulta'!A2:A60;1000000;1000)  =COBROS_MENSUALES('Mi consulta'!A2:A60;1000000;1000)  =TIR_DESDE_PRECIO("AL30";84000)  =PRECIO_PARA_TIR("AL30";0,18)
 =VALOR_CARTERA(A2:A10;B2:B10)  =LISTA("grupo:ONs")  =RFA_API("AL30")  =RFA_META()
 =IOL_COTIZACION("AL30")  =IOL_CARTERA()  =IOL_SALDO()   (requieren conectar IOL)
 ```
