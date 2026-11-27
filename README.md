@@ -6,6 +6,8 @@ Un solo archivo, [`RentaFijaArgentina.gs`](RentaFijaArgentina.gs), que convierte
 - Conexión opcional con tu cuenta de IOL, **solo lectura**. Tu usuario y contraseña se guardan solo en las propiedades de tu usuario de Google, nunca en celdas, ni en el código, ni en logs.
 - "sin dato" significa que el valor no se puede verificar. La planilla no inventa valores.
 
+**Planilla de ejemplo, lista para copiar:** [abrir en Google Sheets (solo lectura)](https://docs.google.com/spreadsheets/d/1ne3P6tjLG8upYtM_sl-2lpD7fpg0iDIQ-3OVP_VZWSA/edit). Ya trae el script pegado: en **Archivo > Hacer una copia** se copia con su menú "Datos en vivo" y cada persona lo autoriza en su propia cuenta. Si preferís armarla desde cero, seguí la instalación de abajo.
+
 Video tutorial: [`tutorial-planilla-renta-fija.mp4`](tutorial-planilla-renta-fija.mp4)
 
 ## Instalación en una planilla nueva
