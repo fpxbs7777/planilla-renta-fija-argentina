@@ -62,6 +62,10 @@ Desde ese mismo menú podés crear las pestañas **Mi consulta** y **Ayuda**, ac
 
 Cotizaciones, TIR y paridad vienen en vivo del panel BYMA vía data912 (a través del servicio de la app, con caché de unos minutos), sin conectar IOL. Conectar IOL es opcional. No hay ningún precio escrito en el código: lo único fijo son las dos celdas de capital de ejemplo (1.000.000 $ y 1.000 u$s), que podés editar. "Mi consulta" suma una columna "Fuente y hora de los datos" por ticker. Cuando un dato no existe, la celda dice "sin dato".
 
+## Cobros separados por moneda
+
+"Flujo de consulta" y "Cobros por mes" separan solos, en la misma tabla, los títulos por moneda de cotización (en cuál se compra) y moneda de pago (en cuál se cobra): un bloque por combinación, con fila de título y una línea en blanco entre bloques. Un bono que cotiza en pesos y paga en dólares (AL30) va aparte del que cotiza y paga en dólares (AL30D). La moneda de pago sale del campo oficial `monedaPago` del servicio; si no existe dice "sin dato" y no se infiere. Los que se denominan en dólares pero pagan en pesos (BOPREAL) llevan una nota.
+
 ## Columnas a tu gusto, cauciones y efectivo
 
 - **Mi consulta**: cada celda se calcula por nombre de campo, no por posición. Podés ocultar o borrar columnas sin romper las demás. Menú Datos en vivo > "Mi consulta: elegir columnas visibles" (casillas, oculta sin borrar) y "restaurar columnas borradas" (las vuelve a agregar al final). Hasta 30 tickers.

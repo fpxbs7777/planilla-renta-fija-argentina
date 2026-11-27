@@ -238,9 +238,16 @@ function rfaMonedaCotiza_(b) {
 
 /** Moneda en la que se COBRA el flujo (campo "monedaFlujo" del servicio, o "paga" si falta). */
 function rfaMonedaCobro_(b) {
+  // monedaPago del servicio (USD|ARS|null): null = sin dato, no se infiere
+  if (Object.prototype.hasOwnProperty.call(b, 'monedaPago')) return b.monedaPago === 'USD' ? 'u$s' : b.monedaPago === 'ARS' ? '$' : null;
   if (b.monedaFlujo === 'USD') return 'u$s';
   if (b.monedaFlujo === 'ARS') return '$';
   return b.paga === '$' || b.paga === 'u$s' ? b.paga : null;
+}
+function rfaNota_(b) {
+  if (b.monedaFlujo === 'USD' && b.monedaPago === 'ARS') return 'Denominado en dólares pero se paga en pesos (ej. BOPREAL)';
+  if (b.monedaFlujo === 'UVA') return 'Se ajusta por UVA y se cobra en pesos';
+  return '';
 }
 
 /** VN que alcanza con un capital (en la moneda de cotización del título): capital / (precio por VN 100 / 100). */
@@ -265,55 +272,80 @@ function rfaLista_(tickers) {
  *  Columnas: Ticker, Fecha, Pago total (VN 1), Renta, Amortización, Residual antes, Estimado,
  *  Moneda de cobro, Moneda de cotización, VN con tu capital, Cobro estimado.
  *  El capital se toma en la moneda en que cotiza cada título (campo del servicio). "sin dato" = no verificable. */
-function FLUJOS_CONSULTA(tickers, capARS, capUSD) {
-  const out = [];
+/** Grupos por moneda de cotización (en qué moneda se compra) y moneda de pago (en cuál se cobra). */
+const RFA_GRUPOS = [['$', '$'], ['$', 'u$s'], ['u$s', '$'], ['u$s', 'u$s']];
+function rfaGrupoTit_(g) {
+  const n = function (m) { return m === '$' ? 'pesos' : m === 'u$s' ? 'dólares' : 'sin dato'; };
+  return 'Se compra en ' + n(g[0]) + ' y paga en ' + n(g[1]);
+}
+/** Devuelve [[cotiza, paga, ticker, bono]] ordenado por grupo (las 4 combinaciones y al final "sin dato"). */
+function rfaPorGrupo_(tickers) {
+  const lista = [];
   for (const tk of rfaLista_(tickers)) {
     let b = null;
     try { b = rfaBono_(tk); } catch (e) { b = null; }
-    if (!b || b.sinFicha || !b.flujos || !b.flujos.length) { out.push([tk, 'sin dato', '', '', '', '', '', '', '', '', '']); continue; }
-    const mc = rfaMonedaCotiza_(b), mf = rfaMonedaCobro_(b);
-    const vn = rfaVnConCapital_(b, Number(capARS), Number(capUSD));
-    for (const x of b.flujos)
-      out.push([tk, x.fecha, x.monto, x.renta, x.amort, x.residualAntes, x.estimado ? 'sí (tasa estimada)' : 'no',
-        mf || 'sin dato', mc || 'sin dato', vn === null ? 'sin dato' : vn, vn === null ? 'sin dato' : vn * x.monto]);
+    const ok = b && !b.sinFicha && b.flujos && b.flujos.length;
+    lista.push({ tk: tk, b: ok ? b : null, mc: ok ? rfaMonedaCotiza_(b) : null, mf: ok ? rfaMonedaCobro_(b) : null });
   }
-  return out.length ? out : [['', '', '', '', '', '', '', '', '', '', '']];
+  const orden = RFA_GRUPOS.map(function (g) { return { g: g, items: lista.filter(function (x) { return x.mc === g[0] && x.mf === g[1]; }) }; });
+  const sd = lista.filter(function (x) { return !(x.mc && x.mf); });
+  orden.push({ g: [null, null], items: sd });
+  return orden.filter(function (o) { return o.items.length; });
+}
+
+/** =FLUJOS_CONSULTA('Mi consulta'!A2:A31; capital_$; capital_u$s) — cobros de TODOS los tickers en UNA tabla,
+ *  separada automáticamente en bloques por moneda de cotización y moneda de PAGO (fila de título "▶ Se compra en ... y paga en ..." y una fila en blanco entre bloques).
+ *  Columnas: Ticker, Fecha, Pago total (VN 1), Renta, Amortización, Residual antes, Estimado, Moneda de pago, Moneda de cotización, VN con tu capital, Cobro estimado.
+ *  El capital se toma en la moneda en que cotiza cada título (campo del servicio). "sin dato" = no verificable. */
+function FLUJOS_CONSULTA(tickers, capARS, capUSD) {
+  const out = [], vacio = ['', '', '', '', '', '', '', '', '', '', '', ''];
+  const grupos = rfaPorGrupo_(tickers);
+  grupos.forEach(function (o, gi) {
+    if (gi > 0) out.push(vacio);
+    out.push(['▶ ' + (o.g[0] ? rfaGrupoTit_(o.g) : 'Moneda de cotización o de pago sin dato (no se infiere)')].concat(vacio.slice(1)));
+    o.items.forEach(function (x) {
+      if (!x.b) { out.push([x.tk, 'sin dato', '', '', '', '', '', x.mf || 'sin dato', x.mc || 'sin dato', '', '', '']); return; }
+      const vn = rfaVnConCapital_(x.b, Number(capARS), Number(capUSD));
+      x.b.flujos.forEach(function (f) {
+        out.push([x.tk, f.fecha, f.monto, f.renta, f.amort, f.residualAntes, f.estimado ? 'sí (tasa estimada)' : 'no',
+          x.mf, x.mc, vn === null ? 'sin dato' : vn, vn === null ? 'sin dato' : vn * f.monto, rfaNota_(x.b)]);
+      });
+    });
+  });
+  return out.length ? out : [vacio];
 }
 
 /** =COBROS_MENSUALES('Mi consulta'!A2:A31; capital_$; capital_u$s) — mes a mes cuánto cobrás con ese capital.
- *  Una columna por ticker más "Total en $" y "Total en u$s" (no se suman monedas distintas).
+ *  Una columna por ticker, agrupadas por moneda de cotización y de pago (fila de grupo arriba, columna vacía entre grupos),
+ *  más "Total en $" y "Total en u$s" (por moneda de PAGO; no se suman monedas distintas).
  *  Si un ticker no se puede valuar (sin ficha, sin precio o sin moneda de cotización): columna con "sin dato". */
 function COBROS_MENSUALES(tickers, capARS, capUSD) {
-  const lista = rfaLista_(tickers), meses = {}, cols = [];
-  for (const tk of lista) {
-    let b = null;
-    try { b = rfaBono_(tk); } catch (e) { b = null; }
-    const vn = b && !b.sinFicha && b.flujos && b.flujos.length ? rfaVnConCapital_(b, Number(capARS), Number(capUSD)) : null;
-    const mf = b ? rfaMonedaCobro_(b) : null;
-    const col = { tk: tk, ok: vn !== null && !!mf, mf: mf, v: {} };
-    if (col.ok) for (const x of b.flujos) {
-      const m = String(x.fecha).slice(0, 7);
-      meses[m] = true;
-      col.v[m] = (col.v[m] || 0) + vn * x.monto;
-    }
-    cols.push(col);
-  }
-  const ms = Object.keys(meses).sort();
+  const grupos = rfaPorGrupo_(tickers), meses = {}, cols = [];
+  grupos.forEach(function (o, gi) {
+    if (gi > 0) cols.push({ sep: true });
+    o.items.forEach(function (x, i) {
+      const vn = x.b ? rfaVnConCapital_(x.b, Number(capARS), Number(capUSD)) : null;
+      const col = { tk: x.tk, ok: vn !== null && !!x.mf, mf: x.mf, v: {}, grupo: i === 0 ? (o.g[0] ? rfaGrupoTit_(o.g) : 'Moneda sin dato') : '' };
+      if (col.ok) x.b.flujos.forEach(function (f) { const m = String(f.fecha).slice(0, 7); meses[m] = true; col.v[m] = (col.v[m] || 0) + vn * f.monto; });
+      cols.push(col);
+    });
+  });
   if (!cols.length) return [['']];
-  const enc = ['Mes'].concat(cols.map(c => c.tk), ['Total en $', 'Total en u$s']);
-  const filas = [enc];
-  for (const m of ms) {
-    let tp = 0, td = 0;
-    const fila = [m];
-    for (const c of cols) {
-      if (!c.ok) { fila.push('sin dato'); continue; }
-      const v = c.v[m] || 0;
-      fila.push(v || '');
+  const ms = Object.keys(meses).sort();
+  const g1 = [''].concat(cols.map(function (c) { return c.sep ? '' : c.grupo; }), ['', '']);
+  const enc = ['Mes'].concat(cols.map(function (c) { return c.sep ? '' : c.tk; }), ['Total en $', 'Total en u$s']);
+  const filas = [g1, enc];
+  ms.forEach(function (m) {
+    let tp = 0, td = 0; const fila = [m];
+    cols.forEach(function (c) {
+      if (c.sep) { fila.push(''); return; }
+      if (!c.ok) { fila.push('sin dato'); return; }
+      const v = c.v[m] || 0; fila.push(v || '');
       if (c.mf === '$') tp += v; else td += v;
-    }
+    });
     filas.push(fila.concat([tp || '', td || '']));
-  }
-  if (!ms.length) filas.push(['sin dato'].concat(cols.map(() => 'sin dato'), ['', '']));
+  });
+  if (!ms.length) filas.push(['sin dato'].concat(cols.map(function (c) { return c.sep ? '' : 'sin dato'; }), ['', '']));
   return filas;
 }
 
@@ -614,7 +646,7 @@ function RFA_CREAR_MI_CONSULTA() {
 function RFA_CREAR_FLUJO_CONSULTA() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   if (!ss.getSheetByName('Mi consulta')) RFA_CREAR_MI_CONSULTA();
-  const capNota = 'Capital a invertir: editá las dos celdas amarillas. Cada título usa el capital de la moneda en que cotiza (campo del servicio, sin mapeo por ticker). VN = capital / (precio por VN 100 / 100). Los cobros salen en la moneda de pago de cada título. "sin dato" = no verificable (sin ficha oficial, sin precio o sin moneda de cotización): no se inventa. Contenido educativo. No constituye recomendación de inversión.';
+  const capNota = 'Capital a invertir: editá las dos celdas amarillas. Cada título usa el capital de la moneda en que cotiza (campo del servicio, sin mapeo por ticker). VN = capital / (precio por VN 100 / 100). Los cobros salen en la moneda de pago de cada título y la tabla se separa sola en bloques por moneda de cotización y de pago (un bloque por combinación, con una fila de título y una fila en blanco entre bloques; podés borrar columnas). "sin dato" = no verificable (sin ficha oficial, sin precio o sin moneda de cotización): no se inventa. Contenido educativo. No constituye recomendación de inversión.';
   const capitales = (h, col) => {
     h.getRange(col + '1').setValue('Capital en pesos ($)'); h.getRange(col + '2').setValue('Capital en dólares (u$s)');
     h.getRange(col + '1:' + col + '2').setFontWeight('bold');
@@ -624,27 +656,31 @@ function RFA_CREAR_FLUJO_CONSULTA() {
   let h = ss.getSheetByName('Flujo de consulta');
   if (!h) h = ss.insertSheet('Flujo de consulta');
   h.clearContents().clearFormats();
-  const enc = ['Ticker', 'Fecha', 'Pago total (VN 1)', 'Renta', 'Amortización', 'Residual antes', 'Estimado', 'Moneda de cobro', 'Moneda de cotización', 'VN con tu capital', 'Cobro estimado'];
+  const enc = ['Ticker', 'Fecha', 'Pago total (VN 1)', 'Renta', 'Amortización', 'Residual antes', 'Estimado', 'Moneda de pago', 'Moneda de cotización', 'VN con tu capital', 'Cobro estimado', 'Nota'];
   h.getRange(1, 1, 1, enc.length).setValues([enc]).setFontWeight('bold').setBackground('#123b33').setFontColor('#ffffff');
   capitales(h, 'N'); h.getRange('N1').setValue('Capital en pesos ($)');
   h.getRange('O1').setValue(1000000); h.getRange('O2').setValue(1000);
   h.getRange('N2').setValue('Capital en dólares (u$s)');
   h.getRange('O1:O2').setBackground('#fff2a8').setNumberFormat('#,##0');
   h.getRange(2, 1).setFormula("=FLUJOS_CONSULTA('Mi consulta'!A2:A31,$O$1,$O$2)");
+  h.setConditionalFormatRules([SpreadsheetApp.newConditionalFormatRule().whenFormulaSatisfied('=LEFT($A2,1)="▶"')
+    .setBackground('#d9ead3').setBold(true).setRanges([h.getRange(2, 1, 998, 12)]).build()]);
   h.getRange(2, 3, 998, 4).setNumberFormat('0.0000');
   h.getRange(2, 10, 998, 2).setNumberFormat('#,##0.00');
   h.setFrozenRows(1);
   h.getRange('N4').setValue(capNota);
   h.setColumnWidth(1, 90); h.setColumnWidth(2, 100); h.setColumnWidth(3, 130);
-  h.setColumnWidths(4, 4, 110); h.setColumnWidth(7, 150); h.setColumnWidths(8, 4, 140); h.setColumnWidth(14, 180); h.setColumnWidth(15, 110);
+  h.setColumnWidths(4, 4, 110); h.setColumnWidth(7, 150); h.setColumnWidths(8, 4, 140); h.setColumnWidth(12, 330); h.setColumnWidth(14, 180); h.setColumnWidth(15, 110);
   // --- Cobros por mes (usa las mismas celdas de capital de Flujo de consulta)
   let m = ss.getSheetByName('Cobros por mes');
   if (!m) m = ss.insertSheet('Cobros por mes');
   m.clearContents().clearFormats();
   m.getRange('A1').setValue('Cobros por mes').setFontWeight('bold').setFontSize(13);
-  m.getRange('A2').setValue("Capital: se edita en 'Flujo de consulta' (celdas amarillas O1 en pesos y O2 en dólares). Una columna por ticker de 'Mi consulta'; los totales van separados por moneda de cobro.");
+  m.getRange('A2').setValue("Capital: se edita en 'Flujo de consulta' (celdas amarillas O1 en pesos y O2 en dólares). Una columna por ticker de 'Mi consulta', agrupadas y separadas por moneda de cotización y de pago; los totales van por moneda de pago.");
   m.getRange('A4').setFormula("=COBROS_MENSUALES('Mi consulta'!A2:A31,'Flujo de consulta'!$O$1,'Flujo de consulta'!$O$2)");
-  m.getRange(5, 2, 500, 40).setNumberFormat('#,##0.00');
+  m.getRange(6, 2, 500, 40).setNumberFormat('#,##0.00');
+  m.getRange('A4:AZ4').setFontStyle('italic').setFontColor('#1f4e79');
+  m.getRange('A5:AZ5').setFontWeight('bold');
   m.setColumnWidth(1, 90);
   ss.setActiveSheet(h);
 }
