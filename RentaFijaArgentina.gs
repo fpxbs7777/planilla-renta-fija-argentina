@@ -31,7 +31,7 @@
  *   =PRECIO("AL30") =TIR("AL30") =TEM("AL30") =TNA("AL30") =CY("AL30") =PARIDAD("AL30")
  *   =DURACION("AL30") =DURMAC("AL30") =RATING("AL30") =VENCIMIENTO("AL30") =PROXIMOPAGO("AL30")
  *   =BONO("AL30";"tir")   =BONO_FILA(A2)   =BONO_FILA(A2;"precio,tir,rating")
- *   =FLUJO("AL30")   =FLUJOS_CONSULTA('Mi consulta'!A2:A60;1000000;1000)   =COBROS_MENSUALES('Mi consulta'!A2:A60;1000000;1000)   =TIR_DESDE_PRECIO("AL30";84000)   =PRECIO_PARA_TIR("AL30";0,18)
+ *   =FLUJO("AL30")   =FLUJOS_CONSULTA('Mi consulta'!A2:A31;1000000;1000)   =COBROS_MENSUALES('Mi consulta'!A2:A31;1000000;1000)   =TIR_DESDE_PRECIO("AL30";84000)   =PRECIO_PARA_TIR("AL30";0,18)
  *   =VALOR_CARTERA(A2:A10;B2:B10)   =LISTA("grupo:ONs")   =RFA_API("AL30")   =RFA_META()
  *   =IOL_COTIZACION("AL30")   =IOL_CARTERA()   =IOL_SALDO()   (requieren conectar IOL)
  */
@@ -124,6 +124,7 @@ const RFA_ORDEN = [
 ];
 
 // Columnas de la pestaña "Mi consulta" (las pedidas por la usuaria):
+const RFA_FILAS_CONSULTA = 30;
 const RFA_COLS_CONSULTA = 'precio,cotiza,tir,tem,tna,paridad,duracion,cy,vencimiento,proximopago,montopago,rating,operaciones,emisor,grupo,tipo,paga,tipotasa,indice,valortecnico,devengado,frecuencia,cuponnominal,cuponperiodo,amortizacion,npagos,primerpago,ultimopago,emision,base,jurisdiccion,ley,denominacionminima,agentepago,monedacotizacion,fuentefila';
 
 // ================== núcleo de datos ==================
@@ -260,7 +261,7 @@ function rfaLista_(tickers) {
   return out;
 }
 
-/** =FLUJOS_CONSULTA('Mi consulta'!A2:A60; capital_$; capital_u$s) — cobros de TODOS los tickers, apilados.
+/** =FLUJOS_CONSULTA('Mi consulta'!A2:A31; capital_$; capital_u$s) — cobros de TODOS los tickers, apilados.
  *  Columnas: Ticker, Fecha, Pago total (VN 1), Renta, Amortización, Residual antes, Estimado,
  *  Moneda de cobro, Moneda de cotización, VN con tu capital, Cobro estimado.
  *  El capital se toma en la moneda en que cotiza cada título (campo del servicio). "sin dato" = no verificable. */
@@ -279,7 +280,7 @@ function FLUJOS_CONSULTA(tickers, capARS, capUSD) {
   return out.length ? out : [['', '', '', '', '', '', '', '', '', '', '']];
 }
 
-/** =COBROS_MENSUALES('Mi consulta'!A2:A60; capital_$; capital_u$s) — mes a mes cuánto cobrás con ese capital.
+/** =COBROS_MENSUALES('Mi consulta'!A2:A31; capital_$; capital_u$s) — mes a mes cuánto cobrás con ese capital.
  *  Una columna por ticker más "Total en $" y "Total en u$s" (no se suman monedas distintas).
  *  Si un ticker no se puede valuar (sin ficha, sin precio o sin moneda de cotización): columna con "sin dato". */
 function COBROS_MENSUALES(tickers, capARS, capUSD) {
@@ -494,7 +495,14 @@ function RFA_REFRESH() {
     h.getRange(celda).setValue('Actualizado: ' + ahora + ' (datos en vivo)');
     hojas++;
   };
-  stamp('Mi consulta', 'A63', null, 'B2:B60');
+  (function () {
+    const h = ss.getSheetByName('Mi consulta'); if (!h || h.getLastColumn() < 2) return;
+    const r = h.getRange(2, 2, RFA_FILAS_CONSULTA, h.getLastColumn() - 1);
+    const fs = r.getFormulas(), vs = r.getValues();
+    const mix = fs.map(function (fila, i) { return fila.map(function (f, j) { return f || vs[i][j]; }); });
+    r.clearContent(); SpreadsheetApp.flush(); r.setValues(mix);
+    h.getRange('A63').setValue('Actualizado: ' + ahora + ' (datos en vivo)'); hojas++;
+  })();
   stamp('Flujo de consulta', 'N6', null, 'A2:A2');
   stamp('Cobros por mes', 'A3', null, 'A4:A4');
   SpreadsheetApp.getActiveSpreadsheet().toast(
@@ -530,6 +538,51 @@ function RFA_AUTO_OFF() {
 // ================== instaladores de pestañas ==================
 
 /** Crea/repara la pestaña "Mi consulta": tickers en A, columnas solas a la derecha. */
+function rfaFormulaCelda_(key, fila) { return '=IF($A' + fila + '="","",IFERROR(BONO($A' + fila + ',"' + key + '"),"sin dato"))'; }
+
+/** Menú: abre el selector de columnas visibles de "Mi consulta" (oculta/muestra, no borra nada). */
+function RFA_ELEGIR_COLUMNAS() {
+  const h = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('Mi consulta');
+  if (!h) { SpreadsheetApp.getUi().alert('Primero creá la pestaña "Mi consulta" desde el menú.'); return; }
+  const html = HtmlService.createHtmlOutput(
+    '<div style="font:13px Arial;padding:8px"><b>Columnas visibles de Mi consulta</b><p style="color:#555">Tildá las que querés ver. Ocultar no borra datos ni rompe fórmulas.</p><div id="l">Cargando...</div><p><button onclick="t(true)">Todas</button> <button onclick="t(false)">Ninguna</button> <button onclick="ap()" style="background:#123b33;color:#fff">Aplicar</button></p></div>' +
+    '<script>var N=[];function t(v){document.querySelectorAll("input").forEach(function(i){i.checked=v})}' +
+    'google.script.run.withSuccessHandler(function(r){N=r;document.getElementById("l").innerHTML=r.map(function(c,i){return "<label><input type=checkbox "+(c.v?"checked":"")+" data-i="+i+"> "+c.n+"</label><br>"}).join("")}).RFA_COLUMNAS_ESTADO();' +
+    'function ap(){var m={};document.querySelectorAll("input").forEach(function(i){m[N[i.dataset.i].n]=i.checked});google.script.run.withSuccessHandler(function(){google.script.host.close()}).RFA_APLICAR_COLUMNAS(m)}</script>'
+  ).setTitle('Columnas visibles').setWidth(300);
+  SpreadsheetApp.getUi().showSidebar(html);
+}
+function RFA_COLUMNAS_ESTADO() {
+  const h = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('Mi consulta');
+  const enc = h.getRange(1, 2, 1, Math.max(1, h.getLastColumn() - 1)).getValues()[0];
+  return enc.map(function (n, i) { return { n: String(n), v: !h.isColumnHiddenByUser(i + 2) }; }).filter(function (c) { return c.n; });
+}
+/** Oculta o muestra columnas de Mi consulta por NOMBRE de encabezado (la columna A, Ticker, siempre queda visible). */
+function RFA_APLICAR_COLUMNAS(mapa) {
+  const h = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('Mi consulta');
+  const enc = h.getRange(1, 2, 1, Math.max(1, h.getLastColumn() - 1)).getValues()[0];
+  enc.forEach(function (n, i) {
+    const k = String(n); if (!k || !(k in mapa)) return;
+    if (mapa[k]) h.showColumns(i + 2); else h.hideColumns(i + 2);
+  });
+}
+/** Vuelve a agregar, al final y por nombre, las columnas que borraste de Mi consulta. No toca las que existen. */
+function RFA_RESTAURAR_COLUMNAS() {
+  const h = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('Mi consulta');
+  if (!h) return RFA_CREAR_MI_CONSULTA();
+  const cols = rfaCamposElegidos_(RFA_COLS_CONSULTA);
+  const enc = h.getRange(1, 1, 1, h.getLastColumn()).getValues()[0].map(String);
+  let n = 0;
+  cols.forEach(function (c) {
+    if (enc.indexOf(c[1]) >= 0) return;
+    const col = h.getLastColumn() + 1;
+    h.getRange(1, col).setValue(c[1]).setFontWeight('bold').setBackground('#123b33').setFontColor('#ffffff');
+    for (let i = 2; i <= RFA_FILAS_CONSULTA + 1; i++) h.getRange(i, col).setFormula(rfaFormulaCelda_(c[0], i));
+    n++;
+  });
+  SpreadsheetApp.getActiveSpreadsheet().toast(n + ' columna(s) restauradas al final.', 'Mi consulta');
+}
+
 function RFA_CREAR_MI_CONSULTA() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   let h = ss.getSheetByName('Mi consulta');
@@ -538,14 +591,15 @@ function RFA_CREAR_MI_CONSULTA() {
   const cols = rfaCamposElegidos_(RFA_COLS_CONSULTA);
   h.getRange(1, 1).setValue('Ticker');
   h.getRange(1, 2, 1, cols.length).setValues([cols.map(c => c[1])]);
-  const formula = '=IF($A2="","",IFERROR(BONO_FILA($A2,"' + RFA_COLS_CONSULTA + '"),"sin dato"))';
-  for (let i = 2; i <= 60; i++) h.getRange(i, 2).setFormula(formula.replace(/\$A2/g, '$A' + i));
+  // Una fórmula por celda, con el campo escrito en la fórmula (no por posición): borrar, ocultar o mover
+  // columnas no rompe las demás ni borra sus datos.
+  cols.forEach(function (c, j) { for (let i = 2; i <= RFA_FILAS_CONSULTA + 1; i++) h.getRange(i, j + 2).setFormula(rfaFormulaCelda_(c[0], i)); });
   h.getRange(1, 1, 1, cols.length + 1).setFontWeight('bold').setBackground('#123b33').setFontColor('#ffffff');
   h.setFrozenRows(1);
   // formato porcentaje a TIR/TEM/TNA/CY/Paridad
   cols.forEach((c, i) => {
     if (['tir', 'tem', 'tna', 'cy', 'paridad', 'cuponperiodo', 'cuponnominal'].indexOf(c[0]) >= 0)
-      h.getRange(2, i + 2, 59, 1).setNumberFormat('0.00%');
+      h.getRange(2, i + 2, RFA_FILAS_CONSULTA, 1).setNumberFormat('0.00%');
   });
   h.getRange(1, 1, 60, 1).setBackground('#f3faf7');
   h.getRange(64, 1).setValue('Escribí un ticker en la columna A (ej.: AL30) y las columnas se completan solas con datos en vivo (precio, TIR, ficha del título y frecuencia, cupón y amortización). Los cobros de cada ticker (fechas, renta, amortización, total) salen en la pestaña "Flujo de consulta". Fuentes y fechas: menú Datos en vivo > Probar conexión, o =RFA_META(). Contenido educativo. No constituye recomendación de inversión.');
@@ -576,7 +630,7 @@ function RFA_CREAR_FLUJO_CONSULTA() {
   h.getRange('O1').setValue(1000000); h.getRange('O2').setValue(1000);
   h.getRange('N2').setValue('Capital en dólares (u$s)');
   h.getRange('O1:O2').setBackground('#fff2a8').setNumberFormat('#,##0');
-  h.getRange(2, 1).setFormula("=FLUJOS_CONSULTA('Mi consulta'!A2:A60,$O$1,$O$2)");
+  h.getRange(2, 1).setFormula("=FLUJOS_CONSULTA('Mi consulta'!A2:A31,$O$1,$O$2)");
   h.getRange(2, 3, 998, 4).setNumberFormat('0.0000');
   h.getRange(2, 10, 998, 2).setNumberFormat('#,##0.00');
   h.setFrozenRows(1);
@@ -589,7 +643,7 @@ function RFA_CREAR_FLUJO_CONSULTA() {
   m.clearContents().clearFormats();
   m.getRange('A1').setValue('Cobros por mes').setFontWeight('bold').setFontSize(13);
   m.getRange('A2').setValue("Capital: se edita en 'Flujo de consulta' (celdas amarillas O1 en pesos y O2 en dólares). Una columna por ticker de 'Mi consulta'; los totales van separados por moneda de cobro.");
-  m.getRange('A4').setFormula("=COBROS_MENSUALES('Mi consulta'!A2:A60,'Flujo de consulta'!$O$1,'Flujo de consulta'!$O$2)");
+  m.getRange('A4').setFormula("=COBROS_MENSUALES('Mi consulta'!A2:A31,'Flujo de consulta'!$O$1,'Flujo de consulta'!$O$2)");
   m.getRange(5, 2, 500, 40).setNumberFormat('#,##0.00');
   m.setColumnWidth(1, 90);
   ss.setActiveSheet(h);
@@ -618,8 +672,10 @@ function RFA_CREAR_AYUDA() {
     ['=BONO(ticker; campo)', '=BONO("AL30";"tir") → cualquier campo: ' + Object.keys(RFA_CAMPOS).join(', ')],
     ['=BONO_FILA(ticker; columnas)', '=BONO_FILA(A2;"precio,tir,rating") → fila con las columnas elegidas (vacío = todas)'],
     ['=FLUJO(ticker)', '=FLUJO("AL30") → cronograma de pagos futuros como tabla'],
-    ['=FLUJOS_CONSULTA(tickers; capital $; capital u$s)', "=FLUJOS_CONSULTA('Mi consulta'!A2:A60;1000000;1000) → cobros de todos los tickers, apilados, con VN y cobro estimado según tu capital (cada título usa el capital de su moneda de cotización). 'sin dato' si no hay ficha oficial"],
+    ['=FLUJOS_CONSULTA(tickers; capital $; capital u$s)', "=FLUJOS_CONSULTA('Mi consulta'!A2:A31;1000000;1000) → cobros de todos los tickers, apilados, con VN y cobro estimado según tu capital (cada título usa el capital de su moneda de cotización). 'sin dato' si no hay ficha oficial"],
     ['=COBROS_MENSUALES(tickers; capital $; capital u$s)', "Mes a mes cuánto cobrás con ese capital: una columna por ticker y totales separados por moneda de cobro (pestaña Cobros por mes)"],
+    ['=CAUCIONES_IOL(efectivo $; efectivo u$s)', 'Pestaña Cauciones y efectivo. Cauciones del panel IOL (TNA, plazo, TIR efectiva, flujo único al vencimiento): necesitan conectar IOL y están sin probar en vivo hasta conectarlo; sin sesión dicen "sin dato". Efectivo: monto que cargás, tasa 0, sin fuente.'],
+    ['Columnas de Mi consulta', 'Menú Datos en vivo > Mi consulta: elegir columnas visibles (oculta o muestra sin borrar). Podés ocultar o borrar columnas: cada celda se calcula por nombre de campo, así que no se rompen las demás. Si borrás una y la querés de vuelta: Mi consulta: restaurar columnas borradas. Hasta 30 tickers (A2:A31).'],
     ['=TIR_DESDE_PRECIO(ticker; precio)', '=TIR_DESDE_PRECIO("AL30";84000) → TIR si pagaras ese precio'],
     ['=PRECIO_PARA_TIR(ticker; tir)', '=PRECIO_PARA_TIR("AL30";0,18) → precio que implica esa TIR'],
     ['=VALOR_CARTERA(tickers; cantidades)', '=VALOR_CARTERA(A2:A10;B2:B10) → valor de mercado por posición y total por moneda'],
@@ -635,6 +691,53 @@ function RFA_CREAR_AYUDA() {
   h.getRange(1, 1).setFontWeight('bold').setFontSize(13);
   h.getRange(4, 1, 1, 2).setFontWeight('bold').setBackground('#123b33').setFontColor('#ffffff');
   h.setColumnWidth(1, 260); h.setColumnWidth(2, 700);
+}
+
+
+// ================== CAUCIONES Y EFECTIVO ==================
+/** =CAUCIONES_IOL(efectivo_$; efectivo_u$s) — efectivo (monto que cargás, tasa 0, sin fuente) y cauciones del panel IOL.
+ *  Cada caución: flujo único al vencimiento por VN 1: monto = 1 + TNA/100 x plazo/365. TIR efectiva = (1+TNA/100 x plazo/365)^(365/plazo) - 1.
+ *  REQUIERE conectar IOL (no hay fuente pública). Sin sesión IOL devuelve "sin dato". SIN PROBAR EN VIVO hasta conectar IOL: la forma del payload se confirma con la primera llamada real. */
+function CAUCIONES_IOL(efectivoARS, efectivoUSD) {
+  const enc = ['Tipo', 'Moneda', 'Monto / VN', 'Plazo (días)', 'Vencimiento', 'TNA', 'TIR efectiva', 'Cobro al vencimiento por VN 1', 'Renta por VN 1', 'Paridad', 'Fuente y hora'];
+  const out = [enc];
+  [['$', efectivoARS], ['u$s', efectivoUSD]].forEach(function (e) {
+    const m = Number(e[1]);
+    out.push(['efectivo', e[0], isFinite(m) && e[1] !== '' && e[1] != null ? m : 'sin dato', 0, '', 0, 0, 1, 0, 1, 'carga manual, tasa 0']);
+  });
+  let d;
+  try { d = iolGet_('/api/v2/Cotizaciones/cauciones/todas/argentina'); }
+  catch (e) { out.push(['caucion', 'sin dato', 'sin dato', 'sin dato', 'sin dato', 'sin dato', 'sin dato', 'sin dato', 'sin dato', 'sin dato', 'panel cauciones IOL: requiere conectar IOL (' + e.message + ')']); return out; }
+  const lista = Array.isArray(d) ? d : (d && (d.titulos || d.cauciones)) || [];
+  const hora = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'dd/MM/yyyy HH:mm');
+  lista.forEach(function (c) {
+    const plazo = Number(c.plazo != null ? c.plazo : c.plazoDias);
+    const tna = Number(c.ultimoPrecio != null ? c.ultimoPrecio : c.tasaTNA);
+    const mon = String(c.monedaCotizacion || c.moneda || '').toUpperCase();
+    const monLbl = mon.indexOf('USD') >= 0 || mon.indexOf('DOLAR') >= 0 ? 'u$s' : (mon.indexOf('ARS') >= 0 || mon.indexOf('PESO') >= 0 ? '$' : 'sin dato');
+    if (!isFinite(plazo) || plazo <= 0 || !isFinite(tna)) {
+      out.push(['caucion', monLbl, 'sin dato', isFinite(plazo) ? plazo : 'sin dato', 'sin dato', 'sin dato', 'sin dato', 'sin dato', 'sin dato', 'sin dato', 'panel cauciones IOL ' + hora]);
+      return;
+    }
+    const renta = tna / 100 * plazo / 365;
+    const venc = c.vencimiento ? c.vencimiento : Utilities.formatDate(new Date(Date.now() + plazo * 86400000), Session.getScriptTimeZone(), 'dd/MM/yyyy');
+    out.push(['caucion', monLbl, 1, plazo, venc, tna / 100, Math.pow(1 + renta, 365 / plazo) - 1, 1 + renta, renta, 1, 'panel cauciones IOL ' + hora]);
+  });
+  return out;
+}
+
+/** Crea la pestaña "Cauciones y efectivo". */
+function RFA_CREAR_CAUCIONES() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let h = ss.getSheetByName('Cauciones y efectivo');
+  if (!h) h = ss.insertSheet('Cauciones y efectivo');
+  h.clear();
+  h.getRange('A1:B1').setValues([['Efectivo en pesos ($)', 1000000]]).setBackground('#fff2cc');
+  h.getRange('A2:B2').setValues([['Efectivo en dólares (u$s)', 1000]]).setBackground('#fff2cc');
+  h.getRange('A3').setValue('Cauciones: requieren conectar IOL (menú Datos en vivo). El efectivo es una carga manual a tasa 0, sin fuente. Contenido educativo.');
+  h.getRange(5, 1).setFormula('=CAUCIONES_IOL($B$1,$B$2)');
+  h.getRange(6, 1, 1, 11).setFontWeight('bold');
+  h.getRange('F6:G200').setNumberFormat('0.00%');
 }
 
 // ================== IOL (API oficial, solo lectura) ==================
@@ -811,6 +914,9 @@ function onOpen() {
     .addSeparator()
     .addItem('Crear pestaña "Mi consulta"', 'RFA_CREAR_MI_CONSULTA')
     .addItem('Crear pestañas "Flujo de consulta" y "Cobros por mes"', 'RFA_CREAR_FLUJO_CONSULTA')
+    .addItem('Mi consulta: elegir columnas visibles', 'RFA_ELEGIR_COLUMNAS')
+    .addItem('Mi consulta: restaurar columnas borradas', 'RFA_RESTAURAR_COLUMNAS')
+    .addItem('Crear pestaña "Cauciones y efectivo"', 'RFA_CREAR_CAUCIONES')
     .addItem('Crear pestaña "Ayuda"', 'RFA_CREAR_AYUDA')
     .addSeparator()
     .addItem('Conectar IOL', 'IOL_ABRIR_PANEL')

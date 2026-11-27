@@ -62,6 +62,11 @@ Desde ese mismo menú podés crear las pestañas **Mi consulta** y **Ayuda**, ac
 
 Cotizaciones, TIR y paridad vienen en vivo del panel BYMA vía data912 (a través del servicio de la app, con caché de unos minutos), sin conectar IOL. Conectar IOL es opcional. No hay ningún precio escrito en el código: lo único fijo son las dos celdas de capital de ejemplo (1.000.000 $ y 1.000 u$s), que podés editar. "Mi consulta" suma una columna "Fuente y hora de los datos" por ticker. Cuando un dato no existe, la celda dice "sin dato".
 
+## Columnas a tu gusto, cauciones y efectivo
+
+- **Mi consulta**: cada celda se calcula por nombre de campo, no por posición. Podés ocultar o borrar columnas sin romper las demás. Menú Datos en vivo > "Mi consulta: elegir columnas visibles" (casillas, oculta sin borrar) y "restaurar columnas borradas" (las vuelve a agregar al final). Hasta 30 tickers.
+- **Cauciones y efectivo**: pestaña con el efectivo que cargues (tasa 0, sin fuente) y las cauciones del panel IOL (TNA, plazo, TIR efectiva, cobro único al vencimiento). Las cauciones requieren conectar IOL y están sin probar en vivo hasta conectarlo: sin sesión dicen "sin dato".
+
 ## Fórmulas
 
 ```
