@@ -18,8 +18,6 @@
  * sirve solo para ver TU cuenta (cartera, saldo, cotización IOL). Lo único fijo son las dos celdas de
  * capital de ejemplo (1.000.000 $ y 1.000 u$s) que podés editar.
  *
- * Cotizaciones, TIR y paridad vienen en vivo del panel BYMA vía data912 sin conectar IOL; conectar IOL es opcional.
- *
  * Contenido educativo. No constituye recomendación de inversión.
  *
  * Instalación:
@@ -136,33 +134,50 @@ function rfaFetch_(url) {
   return JSON.parse(r.getContentText());
 }
 
+/** Token de versión de la caché: "Actualizar ahora" lo cambia y TODAS las claves viejas quedan
+ *  inalcanzables (CacheService no permite borrar por prefijo). Si el token expira, simplemente
+ *  se vuelve a pedir al servicio: nunca sirve datos viejos como si fueran nuevos. */
+function rfaV_() {
+  return CacheService.getScriptCache().get('rfaV') || '';
+}
+function RFA_INVALIDAR_() {
+  try { CacheService.getScriptCache().put('rfaV', String(Date.now()), 21600); } catch (e) {}
+}
+
 function rfaBono_(ticker) {
   const tk = String(ticker || '').trim().toUpperCase();
   if (!tk) throw new Error('Poné un ticker, por ejemplo AL30');
   const cache = CacheService.getScriptCache();
-  const hit = cache.get('rfa1_' + tk);
+  const hit = cache.get('rfa1_' + rfaV_() + '_' + tk);
   if (hit) return JSON.parse(hit);
   const d = rfaFetch_(RFA_URL + '?ticker=' + encodeURIComponent(tk));
   const b = d.bonos && d.bonos[tk];
   if (!b) throw new Error('Ticker sin dato: ' + tk + ' (no figura en el universo de la app)');
-  if (d.meta) b._gen = d.meta.generado;
-  cache.put('rfa1_' + tk, JSON.stringify(b), RFA_CACHE_SEG);
+  if (d.meta) { b._gen = d.meta.generado; if (d.meta.fechaLiquidacion) b._liq = d.meta.fechaLiquidacion; }
+  cache.put('rfa1_' + rfaV_() + '_' + tk, JSON.stringify(b), RFA_CACHE_SEG);
   return b;
 }
 
+const RFA_TODOS_CHUNKS = 40; // hasta ~3,6 MB de universo (hoy ~1,7 MB y crece con cada emisión)
 function rfaTodos_() {
   const cache = CacheService.getScriptCache();
-  let s = '';
-  for (let i = 0; i < 8; i++) {
-    const p = cache.get('rfaTodos_' + i);
-    if (p == null) break;
-    s += p;
+  const base = 'rfaTodos_' + rfaV_() + '_';
+  const n = Number(cache.get(base + 'n') || 0);
+  if (n > 0) {
+    let s = '', ok = true;
+    for (let i = 0; i < n; i++) {
+      const p = cache.get(base + i);
+      if (p == null) { ok = false; break; }
+      s += p;
+    }
+    if (ok) { try { return JSON.parse(s); } catch (e) {} }
   }
-  if (s) { try { return JSON.parse(s); } catch (e) {} }
   const d = rfaFetch_(RFA_URL);
   const txt = JSON.stringify(d);
+  const partes = Math.min(RFA_TODOS_CHUNKS, Math.ceil(txt.length / 90000) || 1);
   const obj = {};
-  for (let i = 0; i < 8; i++) obj['rfaTodos_' + i] = txt.slice(i * 90000, (i + 1) * 90000);
+  obj[base + 'n'] = String(partes);
+  for (let i = 0; i < partes; i++) obj[base + i] = txt.slice(i * 90000, (i + 1) * 90000);
   try { cache.putAll(obj, RFA_CACHE_SEG); } catch (e) {}
   return d;
 }
@@ -357,9 +372,13 @@ function rfaPfMetricas_(b, precioVN100) {
   const usdFlow = b.monedaFlujo === 'USD';
   const pxUSD = b.cotizaUSD;
   let pf = precioVN1;
+  // Es un "qué pasa si pago ESTE precio": el precio escrito manda. Si el flujo es en dólares y el
+  // precio está en pesos, se convierte con el TC de referencia del servicio (MEP implícito o
+  // mayorista según la ficha). La especie dólar (parEspeciePx) queda como último recurso si no hay TC:
+  // usarla antes ignoraría el precio que la persona acaba de escribir.
   if (usdFlow && !pxUSD) {
-    if (b.parEspeciePx != null) pf = b.parEspeciePx / (100 * vn);
-    else if (b.fxRef) pf = precioVN1 / b.fxRef;
+    if (b.fxRef) pf = precioVN1 / b.fxRef;
+    else if (b.parEspeciePx != null) pf = b.parEspeciePx / (100 * vn);
   }
   if (!usdFlow && pxUSD && b.mep) pf = precioVN1 * b.mep;
   return b.ratioIndice ? pf / b.ratioIndice : pf;
@@ -373,6 +392,14 @@ function rfaPrecioDesdePf_(b, pfMetricas) {
   return precioVN1 * 100 * vn;
 }
 
+/** Liquidación al DÍA (medianoche UTC), convención de mercado y misma regla que la app:
+ *  el servicio manda fechaLiq con la hora de generación; con la hora, la TIR cambia según
+ *  el momento del día y se distorsiona en bonos cortos. Se prefiere meta.fechaLiquidacion (solo fecha). */
+function rfaLiq_(b) {
+  const s = b._liq || String(b.fechaLiq || '').slice(0, 10);
+  return s ? s + 'T00:00:00Z' : null;
+}
+
 function rfaNpv_(tir, flujos, fechaLiq) {
   const t0 = new Date(fechaLiq);
   let v = 0;
@@ -384,26 +411,32 @@ function rfaNpv_(tir, flujos, fechaLiq) {
   return v;
 }
 
-/** =TIR_DESDE_PRECIO("AL30"; 84000) — TIR si pagaras ese precio (VN 100, moneda de pantalla). */
+/** =TIR_DESDE_PRECIO("AL30"; 84000) — TIR si pagaras ese precio (VN 100, moneda de pantalla).
+ *  Si el título paga en dólares y escribís el precio en pesos, se convierte con el TC de referencia
+ *  del servicio. (La TIR mostrada por =TIR() usa la especie dólar cuando existe: es otra pregunta.) */
 function TIR_DESDE_PRECIO(ticker, precio) {
   const b = rfaBono_(ticker);
   if (b.sinFicha || !b.flujos || !b.flujos.length) return 'sin dato';
+  const liq = rfaLiq_(b);
+  if (!liq) return 'sin dato';
   const objetivo = rfaPfMetricas_(b, Number(precio));
   if (!(objetivo > 0)) return 'sin dato';
   let lo = -0.95, hi = 10;
   for (let i = 0; i < 80; i++) {
     const mid = (lo + hi) / 2;
-    if (rfaNpv_(mid, b.flujos, b.fechaLiq) > objetivo) lo = mid; else hi = mid;
+    if (rfaNpv_(mid, b.flujos, liq) > objetivo) lo = mid; else hi = mid;
   }
   const tir = (lo + hi) / 2;
-  return Math.abs(rfaNpv_(tir, b.flujos, b.fechaLiq) - objetivo) / objetivo > 0.001 ? 'no converge' : tir;
+  return Math.abs(rfaNpv_(tir, b.flujos, liq) - objetivo) / objetivo > 0.001 ? 'no converge' : tir;
 }
 
 /** =PRECIO_PARA_TIR("AL30"; 0,18) — precio (VN 100, moneda de pantalla) que implica esa TIR. */
 function PRECIO_PARA_TIR(ticker, tir) {
   const b = rfaBono_(ticker);
   if (b.sinFicha || !b.flujos || !b.flujos.length) return 'sin dato';
-  return rfaPrecioDesdePf_(b, rfaNpv_(Number(tir), b.flujos, b.fechaLiq));
+  const liq = rfaLiq_(b);
+  if (!liq) return 'sin dato';
+  return rfaPrecioDesdePf_(b, rfaNpv_(Number(tir), b.flujos, liq));
 }
 
 /** =VALOR_CARTERA(A2:A10; B2:B10) — tickers y valores nominales: valor por posición y total por moneda. */
@@ -478,7 +511,7 @@ const RFA_MAPA_COLS = {
 /** Menú "Actualizar ahora": reescribe las columnas de datos de las hojas configuradas. */
 function RFA_REFRESH() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  CacheService.getScriptCache().removeAll(['rfa1_', 'rfaTodos_']);
+  RFA_INVALIDAR_(); // cambia el token: las claves viejas quedan inalcanzables y todo se pide de nuevo
   const d = rfaTodos_();
   const ahora = Utilities.formatDate(new Date(), 'America/Argentina/Buenos_Aires', 'dd/MM/yyyy HH:mm');
   let hojas = 0, celdas = 0;
@@ -533,7 +566,7 @@ function RFA_REFRESH() {
     const fs = r.getFormulas(), vs = r.getValues();
     const mix = fs.map(function (fila, i) { return fila.map(function (f, j) { return f || vs[i][j]; }); });
     r.clearContent(); SpreadsheetApp.flush(); r.setValues(mix);
-    h.getRange('A63').setValue('Actualizado: ' + ahora + ' (datos en vivo)'); hojas++;
+    h.getRange('A' + (RFA_FILAS_CONSULTA + 3)).setValue('Actualizado: ' + ahora + ' (datos en vivo)'); hojas++;
   })();
   stamp('Flujo de consulta', 'N6', null, 'A2:A2');
   stamp('Cobros por mes', 'A3', null, 'A4:A4');
@@ -618,8 +651,12 @@ function RFA_RESTAURAR_COLUMNAS() {
 function RFA_CREAR_MI_CONSULTA() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   let h = ss.getSheetByName('Mi consulta');
+  // Si la pestaña ya existe, se conservan los tickers que la persona escribió (reparar no borra).
+  let tickersPrev = [];
+  if (h) tickersPrev = h.getRange(2, 1, RFA_FILAS_CONSULTA, 1).getValues();
   if (!h) h = ss.insertSheet('Mi consulta');
   h.clearContents().clearFormats();
+  if (tickersPrev.some(function (r) { return r[0]; })) h.getRange(2, 1, RFA_FILAS_CONSULTA, 1).setValues(tickersPrev);
   const cols = rfaCamposElegidos_(RFA_COLS_CONSULTA);
   h.getRange(1, 1).setValue('Ticker');
   h.getRange(1, 2, 1, cols.length).setValues([cols.map(c => c[1])]);
@@ -633,8 +670,8 @@ function RFA_CREAR_MI_CONSULTA() {
     if (['tir', 'tem', 'tna', 'cy', 'paridad', 'cuponperiodo', 'cuponnominal'].indexOf(c[0]) >= 0)
       h.getRange(2, i + 2, RFA_FILAS_CONSULTA, 1).setNumberFormat('0.00%');
   });
-  h.getRange(1, 1, 60, 1).setBackground('#f3faf7');
-  h.getRange(64, 1).setValue('Escribí un ticker en la columna A (ej.: AL30) y las columnas se completan solas con datos en vivo (precio, TIR, ficha del título y frecuencia, cupón y amortización). Los cobros de cada ticker (fechas, renta, amortización, total) salen en la pestaña "Flujo de consulta". Fuentes y fechas: menú Datos en vivo > Probar conexión, o =RFA_META(). Contenido educativo. No constituye recomendación de inversión.');
+  h.getRange(1, 1, RFA_FILAS_CONSULTA + 1, 1).setBackground('#f3faf7');
+  h.getRange(RFA_FILAS_CONSULTA + 4, 1).setValue('Escribí un ticker en la columna A (ej.: AL30) y las columnas se completan solas con datos en vivo (precio, TIR, ficha del título y frecuencia, cupón y amortización). Los cobros de cada ticker (fechas, renta, amortización, total) salen en la pestaña "Flujo de consulta". Fuentes y fechas: menú Datos en vivo > Probar conexión, o =RFA_META(). Contenido educativo. No constituye recomendación de inversión.');
   h.setColumnWidth(1, 110);
   h.autoResizeColumns(2, cols.length);
   RFA_CREAR_FLUJO_CONSULTA();
@@ -654,12 +691,18 @@ function RFA_CREAR_FLUJO_CONSULTA() {
   };
   // --- Flujo de consulta
   let h = ss.getSheetByName('Flujo de consulta');
+  // Conservar los capitales que la persona editó (reparar no borra).
+  let capPrev = null;
+  if (h) {
+    const v = h.getRange('O1:O2').getValues();
+    if (Number(v[0][0]) > 0 || Number(v[1][0]) > 0) capPrev = v;
+  }
   if (!h) h = ss.insertSheet('Flujo de consulta');
   h.clearContents().clearFormats();
   const enc = ['Ticker', 'Fecha', 'Pago total (VN 1)', 'Renta', 'Amortización', 'Residual antes', 'Estimado', 'Moneda de pago', 'Moneda de cotización', 'VN con tu capital', 'Cobro estimado', 'Nota'];
   h.getRange(1, 1, 1, enc.length).setValues([enc]).setFontWeight('bold').setBackground('#123b33').setFontColor('#ffffff');
   capitales(h, 'N'); h.getRange('N1').setValue('Capital en pesos ($)');
-  h.getRange('O1').setValue(1000000); h.getRange('O2').setValue(1000);
+  h.getRange('O1').setValue(capPrev ? capPrev[0][0] : 1000000); h.getRange('O2').setValue(capPrev ? capPrev[1][0] : 1000);
   h.getRange('N2').setValue('Capital en dólares (u$s)');
   h.getRange('O1:O2').setBackground('#fff2a8').setNumberFormat('#,##0');
   h.getRange(2, 1).setFormula("=FLUJOS_CONSULTA('Mi consulta'!A2:A31,$O$1,$O$2)");
@@ -766,10 +809,16 @@ function CAUCIONES_IOL(efectivoARS, efectivoUSD) {
 function RFA_CREAR_CAUCIONES() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   let h = ss.getSheetByName('Cauciones y efectivo');
+  // Conservar el efectivo que la persona cargó (reparar no borra).
+  let efPrev = null;
+  if (h) {
+    const v = h.getRange('B1:B2').getValues();
+    if (v[0][0] !== '' || v[1][0] !== '') efPrev = v;
+  }
   if (!h) h = ss.insertSheet('Cauciones y efectivo');
   h.clear();
-  h.getRange('A1:B1').setValues([['Efectivo en pesos ($)', 1000000]]).setBackground('#fff2cc');
-  h.getRange('A2:B2').setValues([['Efectivo en dólares (u$s)', 1000]]).setBackground('#fff2cc');
+  h.getRange('A1:B1').setValues([['Efectivo en pesos ($)', efPrev ? efPrev[0][0] : 1000000]]).setBackground('#fff2cc');
+  h.getRange('A2:B2').setValues([['Efectivo en dólares (u$s)', efPrev ? efPrev[1][0] : 1000]]).setBackground('#fff2cc');
   h.getRange('A3').setValue('Cauciones: requieren conectar IOL (menú Datos en vivo). El efectivo es una carga manual a tasa 0, sin fuente. Contenido educativo.');
   h.getRange(5, 1).setFormula('=CAUCIONES_IOL($B$1,$B$2)');
   h.getRange(6, 1, 1, 11).setFontWeight('bold');
@@ -969,6 +1018,6 @@ function RFA_ACTIVAR() {
 
 /** Borra la caché (los datos se vuelven a pedir al servicio). */
 function RFA_ACTUALIZAR() {
-  CacheService.getScriptCache().removeAll(['rfa1_', 'rfaTodos_']);
+  RFA_INVALIDAR_();
   SpreadsheetApp.getActiveSpreadsheet().toast('Listo: los datos se vuelven a pedir al servicio.', 'Datos en vivo');
 }
